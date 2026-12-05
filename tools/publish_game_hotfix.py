@@ -53,22 +53,12 @@ def parse_file_spec(spec: str) -> tuple[Path, str, list[str] | None, str | None]
     return local, rel, targets, trust_mod
 
 
-def load_base_manifest(base_spec: str, blob_base: str) -> tuple[dict[str, dict], list[str]]:
+def load_base_manifest(base_spec: str) -> dict:
     if base_spec.startswith(("http://", "https://")):
         raw = su.http_get_bytes(base_spec)
     else:
         raw = Path(base_spec).resolve().read_bytes()
-    doc = json.loads(raw.decode("utf-8"))
-    entries: dict[str, dict] = {}
-    order: list[str] = []
-    for item in doc.get("files", []):
-        rel = check_safe_rel_path(item["path"])
-        copy_item = dict(item)
-        copy_item["path"] = rel
-        copy_item["url"] = f"{blob_base}/downloads/hotfix/{copy_item['sha256']}"
-        entries[rel] = copy_item
-        order.append(rel)
-    return entries, order
+    return json.loads(raw.decode("utf-8"))
 
 
 def main() -> None:
@@ -76,8 +66,9 @@ def main() -> None:
     ap.add_argument("--id", required=True, help="Unique hotfix id (e.g. 20261205-hf1)")
     ap.add_argument("--version", required=True, help="SemVer version (e.g. 1.0.1)")
     ap.add_argument("--notes", default="", help="Release notes")
-    ap.add_argument("--targets", default="neon-r3,full-s30", help="Default comma-separated editions")
-    ap.add_argument("--has-local-spire", action="store_true", help="Mark Tournament Map Host as supporting --local-spire")
+    ap.add_argument("--targets", help="Comma-separated editions (defaults to the base targets or neon-r3,full-s30)")
+    ap.add_argument("--has-local-spire", action=argparse.BooleanOptionalAction,
+                    help="Override the base Tournament Map Host's support for --local-spire")
     ap.add_argument("--base-hotfix", default="", help="Optional previous hotfix.json path or URL for incremental overlay")
     ap.add_argument("--patch-dir", help="Optional directory mirrored into hotfix entries")
     ap.add_argument("--file", action="append", default=[], help="Explicit file mapping: local::rel[::targets[::trust_mod_id]]")
@@ -101,12 +92,16 @@ def main() -> None:
     args = ap.parse_args()
 
     blob_base = (args.blob_base_url or args.channel_base_url).rstrip("/")
-    default_targets = [t.strip() for t in args.targets.split(",") if t.strip()]
+    base = load_base_manifest(args.base_hotfix) if args.base_hotfix else {}
+    default_targets = base.get("targets", ["neon-r3", "full-s30"])
+    if args.targets is not None:
+        default_targets = [t.strip() for t in args.targets.split(",") if t.strip()]
+    has_local_spire = base.get("has_local_spire", False) if args.has_local_spire is None else args.has_local_spire
 
-    entries_map: dict[str, dict] = {}
-    order: list[str] = []
-    if args.base_hotfix:
-        entries_map, order = load_base_manifest(args.base_hotfix, blob_base)
+    # The Windows launcher compares install paths without regard to case.
+    entries_map = {check_safe_rel_path(item["path"]).casefold(): item for item in base.get("files", [])}
+    inherited_deletes = [check_safe_rel_path(rel) for rel in base.get("delete", [])]
+    deletes = {rel.casefold(): rel for rel in inherited_deletes}
 
     overlay: list[tuple[Path, str, list[str] | None, str | None]] = []
     if args.patch_dir:
@@ -128,31 +123,41 @@ def main() -> None:
         rel = check_safe_rel_path(rel)
         overlay.append((local, rel, f_targets, trust_mod))
 
-    deletes = [check_safe_rel_path(d) for d in args.delete]
+    # Explicit --file mappings take precedence over the directory for the same path.
+    replacements = {item[1].casefold(): item for item in overlay}
+    for deletion in args.delete:
+        rel = check_safe_rel_path(deletion)
+        key = rel.casefold()
+        if key in replacements:
+            raise ValueError(f"Cannot both replace and delete {rel}")
+        entries_map.pop(key, None)
+        deletes[key] = rel
 
     unique_local: dict[str, tuple[Path, int, str]] = {}
-    for local, rel, f_targets, trust_mod in overlay:
+    for key, (local, rel, f_targets, trust_mod) in replacements.items():
         if not local.is_file():
             raise FileNotFoundError(local)
         data = local.read_bytes()
         size = len(data)
         sha = hashlib.sha256(data).hexdigest()
-        item: dict = {
-            "path": rel,
-            "size": size,
-            "sha256": sha,
-            "url": f"{blob_base}/downloads/hotfix/{sha}",
-        }
+        deletes.pop(key, None)
+        previous = entries_map.get(key, {})
+        if sha == previous.get("sha256", "").lower():
+            # Its original URL, mirrors and compressed downloads still name these exact bytes.
+            item = dict(previous)
+        else:
+            item = {"path": rel, "size": size, "sha256": sha, "url": f"{blob_base}/downloads/hotfix/{sha}"}
+            for field in ("targets", "trust_mod_id"):
+                if field in previous:
+                    item[field] = previous[field]
+            unique_local[sha] = (local, size, rel)
         if f_targets:
             item["targets"] = f_targets
         if trust_mod:
             item["trust_mod_id"] = trust_mod
-        if rel not in entries_map:
-            order.append(rel)
-        entries_map[rel] = item
-        unique_local[sha] = (local, size, rel)
+        entries_map[key] = item
 
-    files_json = [entries_map[rel] for rel in order]
+    files_json = list(entries_map.values())
 
     manifest_obj = {
         "schema": 1,
@@ -160,9 +165,9 @@ def main() -> None:
         "version": args.version,
         "notes": args.notes,
         "targets": default_targets,
-        "has_local_spire": bool(args.has_local_spire),
+        "has_local_spire": has_local_spire,
         "files": files_json,
-        "delete": deletes,
+        "delete": list(deletes.values()),
     }
     manifest_bytes = (json.dumps(manifest_obj, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     print(f"Prepared hotfix {args.id} (v{args.version}): files={len(files_json)}, overlay_blobs={len(unique_local)}, deletes={len(deletes)}, notes={args.notes!r}")
