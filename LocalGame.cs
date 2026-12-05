@@ -797,6 +797,8 @@ namespace R5M
             new[] { "r5m.mode.dual_br", @"plugin\r5m_dual_br.dll", "8017963fbb6f6db7d6e18b1147904b2bc9f87128d1b56617ab1b5de243d108f7" },
             new[] { "r5m.mode.dual_br", @"plugin\r5m_dual_br.dll", "13a6ec39577851a6251373013083c2fa9c233a3b55dd14e66842504d1a52d021" },
             new[] { "r5m.mode.dual_br", @"plugin\r5m_dual_br.dll", "8a85b0a8c5d21d9f600aa73a3c55b1d991c6932e7dbc3b8e1c1075b666550365" },
+            new[] { "r5m.mode.dual_br", @"plugin\r5m_dual_br.dll", "e4117267479f42bf2a5dd9e32c10e6de28462267fcb46679383a78e861e38c1f" },
+            new[] { "r5m.mode.dual_br", @"plugin\r5m_dual_br.dll", "768677f2f30a16d01a48a6bffbc7e42dda2dea13de5936cea86d560f2917419f" },
             new[] { "r5m.s30.bot_native", @"plugin\r5m_s30_bot_native.dll", "c229903c782fe3365ed9cbc421257287e2e5b5ed7eec88c45bd3d7fa1a5592b4" },
             new[] { "r5m.s30.bot_native", @"plugin\r5m_s30_bot_native.dll", "e9ffd77644af6b4a7b9f88e3345cd5b8c25059c2d6e47fc1cb35d7b542f54e8d" },
             new[] { "r5m.s30.bot_native", @"plugin\r5m_s30_bot_native.dll", "387b109f91a1376b3de3e6aaeb6c1d4cdf412f681147a14a3baaf2095513c4f8" },

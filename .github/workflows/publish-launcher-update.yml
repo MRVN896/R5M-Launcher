@@ -76,7 +76,10 @@ jobs:
             throw "p2p_engine_url must not be empty (every official launcher must embed r5m_p2p.exe)."
           }
           $p2pFile = Join-Path $env:RUNNER_TEMP 'r5m_p2p.exe'
-          Invoke-WebRequest -Uri $p2pUrl -OutFile $p2pFile -UseBasicParsing
+          curl.exe -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 --max-time 180 -o $p2pFile $p2pUrl
+          if ($LASTEXITCODE -ne 0) {
+            throw "curl.exe failed downloading r5m_p2p.exe from $p2pUrl (exit=$LASTEXITCODE)"
+          }
           $p2pSha = (Get-FileHash -LiteralPath $p2pFile -Algorithm SHA256).Hash.ToLowerInvariant()
           $expectedSha = "${{ inputs.p2p_engine_sha256 }}".Trim().ToLowerInvariant()
           if (-not [string]::IsNullOrWhiteSpace($expectedSha) -and $p2pSha -ne $expectedSha) {

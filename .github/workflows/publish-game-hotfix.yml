@@ -75,7 +75,10 @@ jobs:
           $zipPath = Join-Path $env:RUNNER_TEMP 'patch_bundle.zip'
           $patchDir = Join-Path $env:RUNNER_TEMP 'patch_extracted'
           if (Test-Path $patchDir) { Remove-Item -LiteralPath $patchDir -Recurse -Force }
-          Invoke-WebRequest -Uri "${{ inputs.patch_bundle_url }}" -OutFile $zipPath -UseBasicParsing
+          curl.exe -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 --max-time 180 -o $zipPath "${{ inputs.patch_bundle_url }}"
+          if ($LASTEXITCODE -ne 0) {
+            throw "curl.exe failed downloading patch_bundle.zip (exit=$LASTEXITCODE)"
+          }
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $fullRoot = [IO.Path]::GetFullPath($patchDir)
           $zip = [IO.Compression.ZipFile]::OpenRead($zipPath)
