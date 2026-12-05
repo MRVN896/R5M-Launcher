@@ -65,6 +65,7 @@ jobs:
           $env:R5M_WORK_ROOT = $work
           .\tests\test_cache_release.ps1 -WorkRoot $work
           .\test_preflight.ps1
+          python -B -m unittest discover -s tests -p test_publish_game_hotfix.py -v
 
       - name: Validate tools syntax & ephemeral signing roundtrip
         shell: pwsh

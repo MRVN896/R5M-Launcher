@@ -31,9 +31,19 @@ on:
         default: 'https://r5mrvn.com'
         type: string
       blob_base_url:
-        description: 'Blob/CDN base URL (defaults to channel_base_url if empty)'
+        description: 'Blob/CDN base URL (defaults to Tencent COS Guangzhou mirror)'
         required: false
-        default: ''
+        default: 'https://r5m-dl-1455451533.cos.ap-guangzhou.myqcloud.com'
+        type: string
+      p2p_engine_url:
+        description: 'HTTPS URL to r5m_p2p.exe binary embedded into R5M Launcher.exe'
+        required: false
+        default: 'https://r5m-dl-1455451533.cos.ap-guangzhou.myqcloud.com/downloads/tools/r5m_p2p.exe'
+        type: string
+      p2p_engine_sha256:
+        description: 'Expected SHA-256 of r5m_p2p.exe'
+        required: false
+        default: 'd7df2a820dab3372b4da250d627063e1b0b89d0418f7f45f286eaa20e17c72cf'
         type: string
 
 permissions:
@@ -61,14 +71,35 @@ jobs:
         env:
           PUB_KEY_XML: ${{ secrets.R5M_PUBLIC_KEY_XML }}
         run: |
+          $p2pUrl = "${{ inputs.p2p_engine_url }}".Trim()
+          if ([string]::IsNullOrWhiteSpace($p2pUrl)) {
+            throw "p2p_engine_url must not be empty (every official launcher must embed r5m_p2p.exe)."
+          }
+          $p2pFile = Join-Path $env:RUNNER_TEMP 'r5m_p2p.exe'
+          Invoke-WebRequest -Uri $p2pUrl -OutFile $p2pFile -UseBasicParsing
+          $p2pSha = (Get-FileHash -LiteralPath $p2pFile -Algorithm SHA256).Hash.ToLowerInvariant()
+          $expectedSha = "${{ inputs.p2p_engine_sha256 }}".Trim().ToLowerInvariant()
+          if (-not [string]::IsNullOrWhiteSpace($expectedSha) -and $p2pSha -ne $expectedSha) {
+            throw "r5m_p2p.exe SHA-256 mismatch! got $p2pSha expected $expectedSha"
+          }
+          Write-Host "Verified r5m_p2p.exe OK: size=$((Get-Item -LiteralPath $p2pFile).Length) B sha256=$p2pSha"
+
           $pubFile = Join-Path $PWD 'dev-public-key.xml'
           if (-not [string]::IsNullOrWhiteSpace($env:PUB_KEY_XML)) {
             $pubFile = Join-Path $env:RUNNER_TEMP 'prod-public-key.xml'
             [IO.File]::WriteAllText($pubFile, $env:PUB_KEY_XML, (New-Object System.Text.UTF8Encoding($false)))
           }
           $outDir = Join-Path $env:RUNNER_TEMP 'launcher-dist'
+          if (Test-Path $outDir) { Remove-Item -LiteralPath $outDir -Recurse -Force }
           $srcUrl = "${{ inputs.channel_base_url }}".TrimEnd('/') + "/channel/${{ inputs.channel }}/catalog.json"
-          .\build.ps1 -OutputDirectory $outDir -PublicKeyFile $pubFile -Version "${{ inputs.version }}" -DefaultSource $srcUrl
+          .\build.ps1 -OutputDirectory $outDir -PublicKeyFile $pubFile -P2pEngineFile $p2pFile -Version "${{ inputs.version }}" -DefaultSource $srcUrl
+
+          $exePath = Join-Path $outDir 'R5M Launcher.exe'
+          $exeSize = (Get-Item -LiteralPath $exePath).Length
+          Write-Host "Built R5M Launcher.exe size=$exeSize bytes"
+          if ($exeSize -lt 3670016) {
+            throw "Built R5M Launcher.exe is too small ($exeSize B < 3.5 MB); P2P engine embedding check failed!"
+          }
 
       - name: Sign and stage launcher release
         shell: pwsh
@@ -131,17 +162,32 @@ jobs:
           R5M_PUBLISH_SSH_HOST: ${{ secrets.R5M_PUBLISH_SSH_HOST }}
           R5M_PUBLISH_SSH_USER: ${{ secrets.R5M_PUBLISH_SSH_USER }}
           R5M_SSH_PRIVATE_KEY: ${{ secrets.R5M_PUBLISH_SSH_KEY }}
+          R5M_PUBLISH_SSH_KNOWN_HOSTS: ${{ secrets.R5M_PUBLISH_SSH_KNOWN_HOSTS }}
           R5M_REMOTE_WEB_ROOT: ${{ secrets.R5M_REMOTE_WEB_ROOT }}
           R5M_REMOTE_DB_PATH: ${{ secrets.R5M_REMOTE_DB_PATH }}
           R5M_RCLONE_REMOTE: ${{ secrets.R5M_RCLONE_REMOTE }}
           R5M_RCLONE_CONFIG: ${{ secrets.R5M_RCLONE_CONFIG }}
         run: |
           $keyTmp = Join-Path $env:RUNNER_TEMP 'deploy_id_key'
+          $khTmp = Join-Path $env:RUNNER_TEMP 'deploy_known_hosts'
           try {
             if ([string]::IsNullOrWhiteSpace($env:R5M_SSH_PRIVATE_KEY) -or [string]::IsNullOrWhiteSpace($env:R5M_PUBLISH_SSH_HOST)) {
               throw "Missing R5M_PUBLISH_SSH_HOST or R5M_PUBLISH_SSH_KEY secret for custom-origin delivery."
             }
-            [IO.File]::WriteAllText($keyTmp, $env:R5M_SSH_PRIVATE_KEY, (New-Object System.Text.UTF8Encoding($false)))
+            $sshKeyContent = ($env:R5M_SSH_PRIVATE_KEY -replace "`r`n", "`n").TrimEnd("`r", "`n") + "`n"
+            [IO.File]::WriteAllText($keyTmp, $sshKeyContent, (New-Object System.Text.UTF8Encoding($false)))
+            $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+            icacls $keyTmp /inheritance:r | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "icacls /inheritance:r failed ($LASTEXITCODE)" }
+            icacls $keyTmp /grant:r "${me}:F" | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "icacls /grant:r failed ($LASTEXITCODE)" }
+            if (-not [string]::IsNullOrWhiteSpace($env:R5M_PUBLISH_SSH_KNOWN_HOSTS)) {
+              $khContent = ($env:R5M_PUBLISH_SSH_KNOWN_HOSTS -replace "`r`n", "`n").TrimEnd("`r", "`n") + "`n"
+              [IO.File]::WriteAllText($khTmp, $khContent, (New-Object System.Text.UTF8Encoding($false)))
+            } else {
+              [IO.File]::WriteAllText($khTmp, "", (New-Object System.Text.UTF8Encoding($false)))
+            }
+            $env:R5M_SSH_KNOWN_HOSTS = $khTmp
             $blobUrl = "${{ inputs.blob_base_url }}"
             if ([string]::IsNullOrWhiteSpace($blobUrl)) { $blobUrl = "${{ inputs.channel_base_url }}" }
             python tools/publish_launcher_hotupdate.py `
@@ -155,4 +201,5 @@ jobs:
               --publish-ssh
           } finally {
             if (Test-Path $keyTmp) { Remove-Item -LiteralPath $keyTmp -Force }
+            if (Test-Path $khTmp) { Remove-Item -LiteralPath $khTmp -Force }
           }

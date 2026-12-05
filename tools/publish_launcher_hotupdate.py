@@ -117,13 +117,7 @@ def main() -> None:
         dl_root = f"{web_root}/downloads"
         su.ssh_run_retry(target, args.ssh_key, f"mkdir -p '{dl_root}/launcher'")
 
-        def scp_retry(src_file: Path, dest_remote: str) -> None:
-            cmd = ["scp", *su.ssh_opts(args.ssh_key), str(src_file), f"{target}:{dest_remote}"]
-            p = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=180)
-            if p.returncode != 0:
-                raise RuntimeError(f"SCP {src_file} -> {dest_remote} failed: {p.stderr}")
-
-        scp_retry(exe_path, f"{dl_root}/launcher/{exe_sha}.exe")
+        su.scp_run_retry(target, args.ssh_key, exe_path, f"{dl_root}/launcher/{exe_sha}.exe")
         su.ssh_run_retry(
             target, args.ssh_key,
             f"cp -f '{dl_root}/launcher/{exe_sha}.exe' '{dl_root}/R5M-Launcher.exe.tmp' && "
@@ -156,7 +150,7 @@ def main() -> None:
             html_new = re.sub(r'(<span class="badge badge--solid mono">)v\d+\.\d+\.\d+(</span>)', rf"\g<1>v{args.version}\g<2>", html_new, count=1)
             if html_new != html:
                 idx.write_text(html_new, encoding="utf-8")
-                scp_retry(idx, f"{web_root}/public/index.html")
+                su.scp_run_retry(target, args.ssh_key, idx, f"{web_root}/public/index.html")
 
         if args.remote_db_path:
             su.upsert_sqlite_channel_file(target, args.ssh_key, args.remote_db_path, args.channel,

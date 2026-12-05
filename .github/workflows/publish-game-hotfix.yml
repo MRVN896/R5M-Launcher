@@ -44,9 +44,9 @@ on:
         default: 'https://r5mrvn.com'
         type: string
       blob_base_url:
-        description: 'Blob/CDN base URL (defaults to channel_base_url if empty)'
+        description: 'Blob/CDN base URL (defaults to Tencent COS Guangzhou mirror)'
         required: false
-        default: ''
+        default: 'https://r5m-dl-1455451533.cos.ap-guangzhou.myqcloud.com'
         type: string
 
 permissions:
@@ -153,17 +153,32 @@ jobs:
           R5M_PUBLISH_SSH_HOST: ${{ secrets.R5M_PUBLISH_SSH_HOST }}
           R5M_PUBLISH_SSH_USER: ${{ secrets.R5M_PUBLISH_SSH_USER }}
           R5M_SSH_PRIVATE_KEY: ${{ secrets.R5M_PUBLISH_SSH_KEY }}
+          R5M_PUBLISH_SSH_KNOWN_HOSTS: ${{ secrets.R5M_PUBLISH_SSH_KNOWN_HOSTS }}
           R5M_REMOTE_WEB_ROOT: ${{ secrets.R5M_REMOTE_WEB_ROOT }}
           R5M_REMOTE_DB_PATH: ${{ secrets.R5M_REMOTE_DB_PATH }}
           R5M_RCLONE_REMOTE: ${{ secrets.R5M_RCLONE_REMOTE }}
           R5M_RCLONE_CONFIG: ${{ secrets.R5M_RCLONE_CONFIG }}
         run: |
           $keyTmp = Join-Path $env:RUNNER_TEMP 'deploy_id_key'
+          $khTmp = Join-Path $env:RUNNER_TEMP 'deploy_known_hosts'
           try {
             if ([string]::IsNullOrWhiteSpace($env:R5M_SSH_PRIVATE_KEY) -or [string]::IsNullOrWhiteSpace($env:R5M_PUBLISH_SSH_HOST)) {
               throw "Missing R5M_PUBLISH_SSH_HOST or R5M_PUBLISH_SSH_KEY secret for custom-origin delivery."
             }
-            [IO.File]::WriteAllText($keyTmp, $env:R5M_SSH_PRIVATE_KEY, (New-Object System.Text.UTF8Encoding($false)))
+            $sshKeyContent = ($env:R5M_SSH_PRIVATE_KEY -replace "`r`n", "`n").TrimEnd("`r", "`n") + "`n"
+            [IO.File]::WriteAllText($keyTmp, $sshKeyContent, (New-Object System.Text.UTF8Encoding($false)))
+            $me = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+            icacls $keyTmp /inheritance:r | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "icacls /inheritance:r failed ($LASTEXITCODE)" }
+            icacls $keyTmp /grant:r "${me}:F" | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "icacls /grant:r failed ($LASTEXITCODE)" }
+            if (-not [string]::IsNullOrWhiteSpace($env:R5M_PUBLISH_SSH_KNOWN_HOSTS)) {
+              $khContent = ($env:R5M_PUBLISH_SSH_KNOWN_HOSTS -replace "`r`n", "`n").TrimEnd("`r", "`n") + "`n"
+              [IO.File]::WriteAllText($khTmp, $khContent, (New-Object System.Text.UTF8Encoding($false)))
+            } else {
+              [IO.File]::WriteAllText($khTmp, "", (New-Object System.Text.UTF8Encoding($false)))
+            }
+            $env:R5M_SSH_KNOWN_HOSTS = $khTmp
             $baseArg = @()
             if (-not [string]::IsNullOrWhiteSpace("${{ inputs.base_hotfix_url }}")) {
               $baseArg = @('--base-hotfix', "${{ inputs.base_hotfix_url }}")
@@ -182,4 +197,5 @@ jobs:
               --publish-ssh @baseArg
           } finally {
             if (Test-Path $keyTmp) { Remove-Item -LiteralPath $keyTmp -Force }
+            if (Test-Path $khTmp) { Remove-Item -LiteralPath $khTmp -Force }
           }

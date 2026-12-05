@@ -97,5 +97,6 @@ python tools/publish_mirrors.py \
 | `R5M_SIGNING_PRIVATE_KEY_PEM` | **必填** | `generate_signing_keypair.py` 生成的 `private.pem` 完整原文 |
 | `R5M_PUBLIC_KEY_XML` | 可选 | 对应公钥 `public.xml` 内容（留空时回退用仓库 `dev-public-key.xml`） |
 | `R5M_PUBLISH_SSH_HOST` / `USER` / `KEY` | `custom-origin` 必填 | 源站主机/用户及部署 SSH 私钥 |
+| `R5M_PUBLISH_SSH_KNOWN_HOSTS` | 可选 | 预置 OpenSSH `known_hosts`（留空则按临时 `known_hosts` 执行 `accept-new`） |
 | `R5M_REMOTE_WEB_ROOT` / `R5M_REMOTE_DB_PATH` | 可选 | 源站静态根目录或 SQLite 通道数据库路径 |
 | `R5M_RCLONE_REMOTE` / `R5M_RCLONE_CONFIG` | 可选 | 对象存储 rclone 远端前缀与配置路径 |

@@ -271,10 +271,39 @@ def ssh_target(host: str, user: str) -> str:
 
 
 def ssh_opts(ssh_key: str) -> list[str]:
-    opts = ["-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
+    opts = [
+        "-o", "IdentitiesOnly=yes",
+        "-o", "BatchMode=yes",
+        "-o", "ConnectTimeout=10",
+        "-o", "StrictHostKeyChecking=accept-new",
+    ]
+    known_hosts = os.environ.get("R5M_SSH_KNOWN_HOSTS", "").strip()
+    if known_hosts:
+        opts.extend(["-o", f"UserKnownHostsFile={os.path.expanduser(known_hosts)}"])
     if ssh_key:
         opts = ["-i", os.path.expanduser(ssh_key)] + opts
     return opts
+
+
+def scp_run_retry(target: str, ssh_key: str, src_file: Path, dest_remote: str,
+                  timeout: int = 180, retries: int = 8) -> None:
+    last_err = ""
+    for attempt in range(1, retries + 1):
+        try:
+            p = subprocess.run(
+                ["scp", *ssh_opts(ssh_key), str(src_file), f"{target}:{dest_remote}"],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout,
+            )
+            if p.returncode == 0:
+                return
+            last_err = f"rc={p.returncode} out={p.stdout}\nerr={p.stderr}"
+        except subprocess.TimeoutExpired as ex:
+            last_err = f"timeout after {timeout}s: {ex}"
+        if attempt < retries and (any(k in last_err for k in TRANSIENT_SSH) or "timeout" in last_err.lower()):
+            time.sleep(min(20, 2 * attempt))
+            continue
+        break
+    raise RuntimeError(f"SCP {src_file} -> {dest_remote} failed after {retries} attempts: {last_err}")
 
 
 def ssh_run_retry(target: str, ssh_key: str, cmd: str, stdin_bytes: bytes | None = None,
