@@ -12,7 +12,7 @@ on:
         required: true
         type: string
       notes:
-        description: 'Short release notes (strictly <= 20 chars)'
+        description: 'Release notes'
         required: true
         type: string
       channel:
@@ -66,10 +66,6 @@ jobs:
         run: |
           if ([string]::IsNullOrWhiteSpace($env:SIGN_KEY)) {
             Write-Error "Missing GitHub Secret: R5M_SIGNING_PRIVATE_KEY_PEM"
-            exit 1
-          }
-          if ("${{ inputs.notes }}".Length -gt 20) {
-            Write-Error "Notes must be <= 20 characters (got $("${{ inputs.notes }}".Length))."
             exit 1
           }
 

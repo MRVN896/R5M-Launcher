@@ -9,7 +9,7 @@
 - **游戏客户端托管与关联**：支持 `small` / `standard` / `full` / `c2` / `lite` 频道下载、断点续传、SHA-256 校验、本地已有游戏目录关联与原生安装包（`Tournament Map Host.exe`）按需物化。
 - **P2P + 多线程高速镜像下载**：支持 signed `mirrors.json` 多节点切换、6 线程 Range 分片、自适应 CDN/直连回退（`Feed.cs`、`MultiThreadHttpDownloader.cs`、`P2pEngine.cs`）。
 - **RSA-2048 签名安全机制**：所有清单（`catalog.json`、`hotfix.json`、`launcher.json`、`mirrors.json`、`voicepacks.json`）均须附带离线 RSA-2048 SHA-256 签名（`.sig`），启动器使用编译期嵌入的 `R5M.UpdatePublicKey` 公钥验签后才允许落盘执行。
-- **游戏差量热更与一键回滚**：支持至多 `512` 槽位、单文件 `< 512 MiB` 的差量文件更新、`reaper_ctl trust-add` 原生模块联动信任与最近一次热更原子回滚（`GameHotfix.cs`）。
+- **游戏差量热更与一键回滚**：支持差量文件更新、`reaper_ctl trust-add` 原生模块联动信任与最近一次热更原子回滚（`GameHotfix.cs`）。
 - **启动器自更新**：校验 `launcher.json(.sig)` 与 PE SHA-256，支持 `--check-launcher-update`、`--check-hotfix`、`--apply-hotfix`、`--rollback-status`、`--rollback-hotfix` 等全套 CLI。
 
 ---
@@ -63,27 +63,26 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build.ps1 -OutputDirectory
 ### 通道二：R5MRVN 官方协作通道（PR + GitHub Actions / 授权发布）
 
 1. **源码修改协作**：从 `main` 拉取特性/修复分支提交 PR（CI 自动运行 `ci-build.yml` 检查 `/warn:4 /warnaserror+`、单测及密钥泄露扫描）。
-2. **GitHub Actions 安全发版（推荐）**：合入 `main` 后由仓库管理员在 Actions 触发：
+2. **GitHub Actions 安全发版（推荐）**：合入 `main` 后在 GitHub 仓库的 **Settings -> Secrets and variables -> Actions -> New repository secret** 填入：
+   - **必填**：`R5M_SIGNING_PRIVATE_KEY_PEM`（粘贴 `generate_signing_keypair.py` 生成的 `private.pem` 完整内容，用于签名）
+   - **可选**：`R5M_PUBLIC_KEY_XML`（生产公钥 XML）、`R5M_PUBLISH_SSH_HOST` / `R5M_PUBLISH_SSH_USER` / `R5M_PUBLISH_SSH_KEY` / `R5M_REMOTE_WEB_ROOT` / `R5M_REMOTE_DB_PATH` / `R5M_RCLONE_REMOTE` / `R5M_RCLONE_CONFIG`（仅 `publish_target=custom-origin` 需要）
+   随后可在 **Actions** 触发：
    - `.github/workflows/publish-launcher-update.yml`（`workflow_dispatch`）
    - `.github/workflows/publish-game-hotfix.yml`（`workflow_dispatch`）
-   工作流从 Repository Secrets（`R5M_SIGNING_PRIVATE_KEY_PEM`、`R5M_PUBLIC_KEY_XML` 等）读取私钥与部署凭证，支持输出 `static-artifact`、创建 `github-release` 或安全推送 `custom-origin`。
 3. **授权维护者本地发版**：按 [`tools/.env.example`](tools/.env.example) 在仓库外设置环境变量，调用 `tools/publish_*.py --publish-ssh`（详见 [`tools/README.md`](tools/README.md)）。
 
 ---
 
-## 热更协议与安全铁律
+## 热更发布规则与清单格式
 
 - **频道文件清单**（均位于 `<channel-base>/channel/v1/`，每份均配套 `.sig` UTF-8 Base64 RSA-2048 签名）：
   - `catalog.json(.sig)` — 主安装档位与可选扩展清单
-  - `hotfix.json(.sig)` — 游戏差量文件更新（`files <= 512`、单文件 `< 512 MiB`、`notes <= 20` 字符、`delete` 数组）
+  - `hotfix.json(.sig)` — 游戏差量文件更新（`files` 与可选 `delete` 数组）
   - `launcher.json(.sig)` — 启动器自更新清单（`schema: 1`, `version`, `size`, `sha256`, `url`, `notes`）
   - `mirrors.json(.sig)` — 高速 CDN / COS 镜像清单
   - `voicepacks.json(.sig)` — 语音包清单
-- **绝对禁止清单**：
-  - 严禁把 `mods/mods.vdf` 放入 `hotfix.json` 的 `files` 或 `delete`（`client_s30.dll` 每次启动会自动重写它，放入会导致假更新死循环或误删加载表）。
-  - 严禁未授权放入 `r5m.legacy.maps` / `desertlands_holiday` / `desertlands_hu` / `desertlands_mu1` / `olympus_mu1` / `canyonlands_64k` / `reaper/trust.json`。
-  - 修改一方原生插件（如 `bot_native`、`teardown_fix`、`diag_bridge`）后必须在 `LocalGame.cs` 更新其允许的 SHA-256 白名单。
-  - 所有分发沙盒与测试目录拷贝严格保持 **`st_nlink == 1`（零硬链接）**。
+- **热更发布规则**：
+  - **仅保留一条硬性限制：禁止包含 `mods/mods.vdf`**（无论 `files` 还是 `delete`；`tools/publish_game_hotfix.py` 在 `--patch-dir` 中会自动跳过，`--file` / `--delete` 中会直接拒绝）。`client_s30.dll` 每次启动都会重写该文件，纳入热更会导致假更新死循环或误删加载表。
 
 ---
 

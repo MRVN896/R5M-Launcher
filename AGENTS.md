@@ -29,10 +29,8 @@
      ```
 2. **原生 DLL 白名单联动（`LocalGame.cs`）**：
    - 如 `MRVN896/R5MRVN` 升级了内置一方原生插件（`r5m.s30.bot_native`、`r5m.s30.teardown_fix`、`r5m.s30.diag_bridge`、`r5m.perf.turbo`、`r5m.mode.dual_br`、`r5m.s30.language_override`），需同步把新 DLL SHA-256 **追加**到 `LocalGame.cs`（保留旧版历史哈希以兼容升级过渡期）再编译发布新版启动器。
-3. **热更规范校验（客户端与服务端双重强制）**：
-   - `hotfix.json` `files.Count <= 512`，单文件 `< 512 MiB`，`notes.Length <= 20` 字符。
-   - **严禁包含 `mods/mods.vdf`**（无论 `files` 还是 `delete`）或 `r5m.legacy.maps` / `desertlands_*` / `trust.json`。
-   - 所有跨目录测试拷贝必须确保物理独立文件（`st_nlink == 1`，零硬链接 `os.link`）。
+3. **热更发布规则**：
+   - **仅保留一条硬性限制：严禁包含 `mods/mods.vdf`**（无论 `files` 还是 `delete`；`tools/publish_game_hotfix.py` 在 `--patch-dir` 中会自动跳过，`--file` / `--delete` 中会直接拒绝）。
 
 ---
 

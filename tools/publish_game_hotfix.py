@@ -23,37 +23,22 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import signing_utils as su
 
-MAX_FILES = 512
-MAX_SINGLE_FILE_BYTES = 512 * 1024 * 1024
-MAX_NOTES_CHARS = 20
-
 # Runtime-mutated files MUST never enter hotfix `files` or `delete`:
 # client_s30.dll rewrites `mods/mods.vdf` on every game launch (e.g. 198 B -> 230 B),
 # causing an infinite false-update loop if tracked, or deleting player load order if in `delete`.
 RUNTIME_MANAGED_EXCLUSIONS = frozenset({"mods/mods.vdf"})
-
-# Forbidden legacy / unsafe paths never allowed in production hotfixes unless --allow-legacy is set.
-FORBIDDEN_PATTERNS = (
-    "legacy_map", "legacy.map", "desertlands_holiday", "desertlands_hu",
-    "desertlands_mu1", "olympus_mu1", "canyonlands_64k", "trust.json",
-)
 
 
 def is_runtime_managed_path(rel_path: str) -> bool:
     return rel_path.replace("\\", "/").lstrip("/").lower() in RUNTIME_MANAGED_EXCLUSIONS
 
 
-def check_safe_rel_path(rel_path: str, allow_legacy: bool) -> str:
+def check_safe_rel_path(rel_path: str) -> str:
     norm = rel_path.replace("\\", "/").lstrip("/")
     if not norm or norm.startswith("../") or "/../" in f"/{norm}" or ":" in norm:
         raise ValueError(f"Unsafe relative path: {rel_path!r}")
     if is_runtime_managed_path(norm):
         raise ValueError(f"Refusing runtime-managed path in hotfix manifest: {norm}")
-    if not allow_legacy:
-        low = norm.lower()
-        for pat in FORBIDDEN_PATTERNS:
-            if pat in low:
-                raise ValueError(f"Forbidden path matched guard rule ({pat!r}): {norm}")
     return norm
 
 
@@ -68,7 +53,7 @@ def parse_file_spec(spec: str) -> tuple[Path, str, list[str] | None, str | None]
     return local, rel, targets, trust_mod
 
 
-def load_base_manifest(base_spec: str, blob_base: str, allow_legacy: bool) -> tuple[dict[str, dict], list[str]]:
+def load_base_manifest(base_spec: str, blob_base: str) -> tuple[dict[str, dict], list[str]]:
     if base_spec.startswith(("http://", "https://")):
         raw = su.http_get_bytes(base_spec)
     else:
@@ -77,7 +62,7 @@ def load_base_manifest(base_spec: str, blob_base: str, allow_legacy: bool) -> tu
     entries: dict[str, dict] = {}
     order: list[str] = []
     for item in doc.get("files", []):
-        rel = check_safe_rel_path(item["path"], allow_legacy)
+        rel = check_safe_rel_path(item["path"])
         copy_item = dict(item)
         copy_item["path"] = rel
         copy_item["url"] = f"{blob_base}/downloads/hotfix/{copy_item['sha256']}"
@@ -90,7 +75,7 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Publish signed R5M differential game hotfix")
     ap.add_argument("--id", required=True, help="Unique hotfix id (e.g. 20261205-hf1)")
     ap.add_argument("--version", required=True, help="SemVer version (e.g. 1.0.1)")
-    ap.add_argument("--notes", default="", help="Short release notes (strictly <= 20 chars)")
+    ap.add_argument("--notes", default="", help="Release notes")
     ap.add_argument("--targets", default="neon-r3,full-s30", help="Default comma-separated editions")
     ap.add_argument("--has-local-spire", action="store_true", help="Mark Tournament Map Host as supporting --local-spire")
     ap.add_argument("--base-hotfix", default="", help="Optional previous hotfix.json path or URL for incremental overlay")
@@ -112,12 +97,8 @@ def main() -> None:
     ap.add_argument("--remote-db-path", default=os.environ.get("R5M_REMOTE_DB_PATH", ""))
     ap.add_argument("--rclone-remote", default=os.environ.get("R5M_RCLONE_REMOTE", ""), help="Optional rclone target prefix e.g. mycos:my-bucket")
     ap.add_argument("--rclone-config", default=os.environ.get("R5M_RCLONE_CONFIG", ""))
-    ap.add_argument("--allow-legacy", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
-
-    if len(args.notes) > MAX_NOTES_CHARS:
-        raise ValueError(f"Release notes must be <= {MAX_NOTES_CHARS} characters (got {len(args.notes)}): {args.notes!r}")
 
     blob_base = (args.blob_base_url or args.channel_base_url).rstrip("/")
     default_targets = [t.strip() for t in args.targets.split(",") if t.strip()]
@@ -125,7 +106,7 @@ def main() -> None:
     entries_map: dict[str, dict] = {}
     order: list[str] = []
     if args.base_hotfix:
-        entries_map, order = load_base_manifest(args.base_hotfix, blob_base, args.allow_legacy)
+        entries_map, order = load_base_manifest(args.base_hotfix, blob_base)
 
     overlay: list[tuple[Path, str, list[str] | None, str | None]] = []
     if args.patch_dir:
@@ -139,15 +120,15 @@ def main() -> None:
             if is_runtime_managed_path(rel):
                 print(f"SKIPPED_RUNTIME_MANAGED {rel} (maintained by game client at runtime)")
                 continue
-            rel = check_safe_rel_path(rel, args.allow_legacy)
+            rel = check_safe_rel_path(rel)
             overlay.append((p, rel, None, None))
 
     for spec in args.file:
         local, rel, f_targets, trust_mod = parse_file_spec(spec)
-        rel = check_safe_rel_path(rel, args.allow_legacy)
+        rel = check_safe_rel_path(rel)
         overlay.append((local, rel, f_targets, trust_mod))
 
-    deletes = [check_safe_rel_path(d, args.allow_legacy) for d in args.delete]
+    deletes = [check_safe_rel_path(d) for d in args.delete]
 
     unique_local: dict[str, tuple[Path, int, str]] = {}
     for local, rel, f_targets, trust_mod in overlay:
@@ -155,8 +136,6 @@ def main() -> None:
             raise FileNotFoundError(local)
         data = local.read_bytes()
         size = len(data)
-        if size >= MAX_SINGLE_FILE_BYTES:
-            raise ValueError(f"File exceeds {MAX_SINGLE_FILE_BYTES} B limit: {rel} ({size} B)")
         sha = hashlib.sha256(data).hexdigest()
         item: dict = {
             "path": rel,
@@ -173,15 +152,7 @@ def main() -> None:
         entries_map[rel] = item
         unique_local[sha] = (local, size, rel)
 
-    files_json = []
-    for rel in order:
-        item = entries_map[rel]
-        if item["size"] >= MAX_SINGLE_FILE_BYTES:
-            raise ValueError(f"Manifest entry exceeds {MAX_SINGLE_FILE_BYTES} B limit: {rel}")
-        files_json.append(item)
-
-    if len(files_json) > MAX_FILES:
-        raise ValueError(f"Manifest file count {len(files_json)} exceeds launcher MaxFiles={MAX_FILES}")
+    files_json = [entries_map[rel] for rel in order]
 
     manifest_obj = {
         "schema": 1,
@@ -194,7 +165,7 @@ def main() -> None:
         "delete": deletes,
     }
     manifest_bytes = (json.dumps(manifest_obj, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-    print(f"Prepared hotfix {args.id} (v{args.version}): {len(files_json)}/{MAX_FILES} files, overlay_blobs={len(unique_local)}, deletes={len(deletes)}, notes={args.notes!r} ({len(args.notes)} chars)")
+    print(f"Prepared hotfix {args.id} (v{args.version}): files={len(files_json)}, overlay_blobs={len(unique_local)}, deletes={len(deletes)}, notes={args.notes!r}")
 
     if args.dry_run:
         print("DRY_RUN_OK!")

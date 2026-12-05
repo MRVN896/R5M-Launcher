@@ -82,7 +82,7 @@ jobs:
           python tools/generate_signing_keypair.py --out-dir $keys
           $exeDir = Join-Path $env:RUNNER_TEMP 'r5m-ci-custom-key'
           .\build.ps1 -OutputDirectory $exeDir -PublicKeyFile (Join-Path $keys 'public.xml') -Version '1.2.99'
-          python tools/publish_game_hotfix.py --id 20261205-smoke --version 1.0.1 --notes 'CI测试' --patch-dir $patch --key (Join-Path $keys 'private.pem') --public-key (Join-Path $keys 'public.xml') --local-output $site --channel-base-url 'https://example.invalid'
+          python tools/publish_game_hotfix.py --id 20261205-smoke --version 1.0.1 --notes 'CI smoke test with over 20 chars notes and mods.vdf check' --patch-dir $patch --key (Join-Path $keys 'private.pem') --public-key (Join-Path $keys 'public.xml') --local-output $site --channel-base-url 'https://example.invalid'
           python tools/publish_launcher_hotupdate.py --exe (Join-Path $exeDir 'R5M Launcher.exe') --version 1.2.99 --notes 'CI启动器测试' --key (Join-Path $keys 'private.pem') --public-key (Join-Path $keys 'public.xml') --local-output $site --channel-base-url 'https://example.invalid'
           python tools/verify_channel_signature.py --payload (Join-Path $site 'channel\v1\hotfix.json') --public-key (Join-Path $keys 'public.xml')
           python tools/verify_channel_signature.py --payload (Join-Path $site 'channel\v1\launcher.json') --public-key (Join-Path $keys 'public.xml')

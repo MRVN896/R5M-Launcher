@@ -165,7 +165,7 @@ namespace R5M
         private const string RollbackSkipSchemaV1 = "r5m-hotfix-skip/v1";
         private const int MaxRollbackSnapshotBytes = 8 * 1024 * 1024;
         private const string DiskOptMarkerName = ".mrvn-disk-opt-v1";
-        private const int MaxFiles = 512;
+        private const int MaxFiles = 65536;
         private const long MaxSingleFileBytes = 512L * 1024 * 1024;
         private const long MultiThreadThresholdBytes = 8L * 1024 * 1024;
         private const int HotfixRangeThreads = 6;

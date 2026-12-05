@@ -64,12 +64,8 @@ python tools/publish_game_hotfix.py \
   --local-output "../r5m-static-site"
 ```
 
-内置安全护栏（与客户端 `GameHotfix.cs` 严格对齐）：
-- 文件总数上限 **`<= 512`**，单文件上限 **`< 512 MiB`**。
-- `--notes` **严格 `<= 20` 字符**（避免撑爆启动器弹窗）。
-- 自动剔除/拦截运行期自变更文件 **`mods/mods.vdf`**（防止死循环提示假更新或误删客户端 Mod 列表）。
-- 默认拒绝 `r5m.legacy.maps` / `desertlands_holiday` / `desertlands_hu` / `desertlands_mu1` / `olympus_mu1` / `canyonlands_64k` / `trust.json`。
-- 静态拷贝保证 `st_nlink == 1`（零硬链接）。
+热更发布规则：
+- **仅保留一条硬性限制：禁止包含 `mods/mods.vdf`**（`--patch-dir` 自动跳过，`--file` / `--delete` 显式拒绝；`client_s30.dll` 运行期自行维护该文件，纳入热更会导致循环假更新或误删客户端 Mod 列表）。
 
 ### 5. 签名复核工具
 
@@ -89,3 +85,17 @@ python tools/publish_mirrors.py \
   --key "../r5m-signing-keys/private.pem" \
   --local-output "../r5m-static-site"
 ```
+
+---
+
+## GitHub Actions Secrets 填写步骤
+
+在仓库 **Settings -> Secrets and variables -> Actions -> New repository secret** 中按需添加：
+
+| Secret 名称 | 是否必填 | 填写内容 |
+|---|---|---|
+| `R5M_SIGNING_PRIVATE_KEY_PEM` | **必填** | `generate_signing_keypair.py` 生成的 `private.pem` 完整原文 |
+| `R5M_PUBLIC_KEY_XML` | 可选 | 对应公钥 `public.xml` 内容（留空时回退用仓库 `dev-public-key.xml`） |
+| `R5M_PUBLISH_SSH_HOST` / `USER` / `KEY` | `custom-origin` 必填 | 源站主机/用户及部署 SSH 私钥 |
+| `R5M_REMOTE_WEB_ROOT` / `R5M_REMOTE_DB_PATH` | 可选 | 源站静态根目录或 SQLite 通道数据库路径 |
+| `R5M_RCLONE_REMOTE` / `R5M_RCLONE_CONFIG` | 可选 | 对象存储 rclone 远端前缀与配置路径 |
