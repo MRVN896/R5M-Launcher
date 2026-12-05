@@ -1,0 +1,33 @@
+# Compiled artifacts and local publish/test scratch outputs
+*.exe
+*.dll
+*.pdb
+*.tmp
+*.bak
+*.log
+*.zip
+*.torrent
+__pycache__/
+*.pyc
+build/
+dist/
+out/
+staging/
+_artifacts/
+.env
+.env.*
+!.env.example
+
+# Signing keys & credentials (NEVER commit private keys or secrets)
+private.xml
+*private*.xml
+*.pem
+*.key
+*.pfx
+*.p12
+.r5m-admin-key
+rooms_secret.key
+secrets/
+keys/
+signer/
+!dev-public-key.xml

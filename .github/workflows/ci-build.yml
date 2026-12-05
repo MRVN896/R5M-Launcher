@@ -1,0 +1,95 @@
+name: CI Build & Security Scan
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Secret and private path scan
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $patterns = @(
+            'BEGIN (?:RSA |OPENSSH |EC )?PRIVATE KEY',
+            'AKID[A-Za-z0-9]{16,}',
+            '(?:ghp|gho|ghs|ghu)_[A-Za-z0-9_]{20,}',
+            'C:\\Users\\dell',
+            'D:\\MRVN_R5F',
+            'G:\\MRVN_R5F',
+            'G:\\Games\\R5Flowstate',
+            'F:\\R5Reloaded',
+            'R5M_ROOM_MANAGER_SECRET\s*[:=]\s*[^\s<]'
+          )
+          $files = git ls-files
+          $hits = @()
+          foreach ($f in $files) {
+            if ($f -match '\.(ico|png|jpg)$' -or $f -eq '.github/workflows/ci-build.yml') { continue }
+            $txt = Get-Content -LiteralPath $f -Raw -ErrorAction SilentlyContinue
+            if (-not $txt) { continue }
+            foreach ($pat in $patterns) {
+              if ($txt -match $pat) {
+                $hits += "$f matched /$pat/"
+              }
+            }
+          }
+          if ($hits.Count -gt 0) {
+            $hits | ForEach-Object { Write-Host "::error::$_" }
+            exit 1
+          }
+          Write-Host "SECRET_SCAN_OK (0 hits across $($files.Count) tracked files)"
+
+      - name: Build R5M Launcher (/langversion:5 /warn:4 /warnaserror+)
+        shell: pwsh
+        run: |
+          $outDir = Join-Path $env:RUNNER_TEMP 'r5m-ci-dist'
+          if (Test-Path $outDir) { Remove-Item -LiteralPath $outDir -Recurse -Force }
+          .\build.ps1 -OutputDirectory $outDir
+          $exe = Join-Path $outDir 'R5M Launcher.exe'
+          $ver = python -c "import subprocess, sys; print(subprocess.check_output([sys.argv[1], '--version'], text=True).strip())" $exe
+          Write-Host "BUILT_VERSION=$ver"
+          if ($ver -notmatch '^[0-9]+\.[0-9]+\.[0-9]+\s+[0-9a-f]{64}$') { throw "Unexpected --version output: $ver" }
+
+      - name: Run cache release & preflight tests
+        shell: pwsh
+        run: |
+          $work = Join-Path $env:RUNNER_TEMP 'r5m-ci-work'
+          New-Item -ItemType Directory -Path $work -Force | Out-Null
+          $env:R5M_WORK_ROOT = $work
+          .\tests\test_cache_release.ps1 -WorkRoot $work
+          .\test_preflight.ps1
+
+      - name: Validate tools syntax & ephemeral signing roundtrip
+        shell: pwsh
+        run: |
+          python -m py_compile tools/signing_utils.py tools/generate_signing_keypair.py tools/publish_game_hotfix.py tools/publish_launcher_hotupdate.py tools/publish_mirrors.py tools/verify_channel_signature.py
+          $tmp = Join-Path $env:RUNNER_TEMP 'r5m-sign-smoke'
+          New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+          $keys = Join-Path $tmp 'keys'
+          $patch = Join-Path $tmp 'patch'
+          $site = Join-Path $tmp 'site'
+          New-Item -ItemType Directory -Path (Join-Path $patch 'platform') -Force | Out-Null
+          New-Item -ItemType Directory -Path (Join-Path $patch 'mods') -Force | Out-Null
+          Set-Content -Path (Join-Path $patch 'platform\smoke.cfg') -Value 'sv_cheats 0'
+          Set-Content -Path (Join-Path $patch 'mods\mods.vdf') -Value '"ModList" {}'
+          python tools/generate_signing_keypair.py --out-dir $keys
+          $exeDir = Join-Path $env:RUNNER_TEMP 'r5m-ci-custom-key'
+          .\build.ps1 -OutputDirectory $exeDir -PublicKeyFile (Join-Path $keys 'public.xml') -Version '1.2.99'
+          python tools/publish_game_hotfix.py --id 20261205-smoke --version 1.0.1 --notes 'CI测试' --patch-dir $patch --key (Join-Path $keys 'private.pem') --public-key (Join-Path $keys 'public.xml') --local-output $site --channel-base-url 'https://example.invalid'
+          python tools/publish_launcher_hotupdate.py --exe (Join-Path $exeDir 'R5M Launcher.exe') --version 1.2.99 --notes 'CI启动器测试' --key (Join-Path $keys 'private.pem') --public-key (Join-Path $keys 'public.xml') --local-output $site --channel-base-url 'https://example.invalid'
+          python tools/verify_channel_signature.py --payload (Join-Path $site 'channel\v1\hotfix.json') --public-key (Join-Path $keys 'public.xml')
+          python tools/verify_channel_signature.py --payload (Join-Path $site 'channel\v1\launcher.json') --public-key (Join-Path $keys 'public.xml')
+          Remove-Item -LiteralPath $tmp -Recurse -Force
+
+      - name: Upload built launcher artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: R5M-Launcher-ci
+          path: ${{ runner.temp }}\r5m-ci-dist\R5M Launcher.exe

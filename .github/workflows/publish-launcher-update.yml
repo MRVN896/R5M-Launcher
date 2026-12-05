@@ -1,0 +1,158 @@
+name: Publish Signed Launcher Update
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Launcher SemVer (e.g. 1.2.20)'
+        required: true
+        type: string
+      notes:
+        description: 'Release notes shown in launcher banner'
+        required: true
+        type: string
+      channel:
+        description: 'Target channel (default: v1)'
+        required: false
+        default: 'v1'
+        type: string
+      publish_target:
+        description: 'Delivery target'
+        required: true
+        default: 'static-artifact'
+        type: choice
+        options:
+          - static-artifact
+          - github-release
+          - custom-origin
+      channel_base_url:
+        description: 'Channel base URL'
+        required: false
+        default: 'https://r5mrvn.com'
+        type: string
+      blob_base_url:
+        description: 'Blob/CDN base URL (defaults to channel_base_url if empty)'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  publish-launcher:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate signing secret configured
+        shell: pwsh
+        env:
+          SIGN_KEY: ${{ secrets.R5M_SIGNING_PRIVATE_KEY_PEM }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:SIGN_KEY)) {
+            Write-Error "Missing GitHub Secret: R5M_SIGNING_PRIVATE_KEY_PEM"
+            exit 1
+          }
+
+      - name: Build launcher binary
+        shell: pwsh
+        env:
+          PUB_KEY_XML: ${{ secrets.R5M_PUBLIC_KEY_XML }}
+        run: |
+          $pubFile = Join-Path $PWD 'dev-public-key.xml'
+          if (-not [string]::IsNullOrWhiteSpace($env:PUB_KEY_XML)) {
+            $pubFile = Join-Path $env:RUNNER_TEMP 'prod-public-key.xml'
+            [IO.File]::WriteAllText($pubFile, $env:PUB_KEY_XML, (New-Object System.Text.UTF8Encoding($false)))
+          }
+          $outDir = Join-Path $env:RUNNER_TEMP 'launcher-dist'
+          $srcUrl = "${{ inputs.channel_base_url }}".TrimEnd('/') + "/channel/${{ inputs.channel }}/catalog.json"
+          .\build.ps1 -OutputDirectory $outDir -PublicKeyFile $pubFile -Version "${{ inputs.version }}" -DefaultSource $srcUrl
+
+      - name: Sign and stage launcher release
+        shell: pwsh
+        env:
+          R5M_SIGNING_PRIVATE_KEY_PEM: ${{ secrets.R5M_SIGNING_PRIVATE_KEY_PEM }}
+          PUB_KEY_XML: ${{ secrets.R5M_PUBLIC_KEY_XML }}
+        run: |
+          $exe = Join-Path $env:RUNNER_TEMP 'launcher-dist\R5M Launcher.exe'
+          $site = Join-Path $env:RUNNER_TEMP 'launcher-site'
+          $pubArg = @()
+          if (-not [string]::IsNullOrWhiteSpace($env:PUB_KEY_XML)) {
+            $pubArg = @('--public-key', (Join-Path $env:RUNNER_TEMP 'prod-public-key.xml'))
+          }
+          $dlArgs = @()
+          if ("${{ inputs.publish_target }}" -eq "github-release") {
+            $dlUrl = "https://github.com/${{ github.repository }}/releases/download/launcher-v${{ inputs.version }}/R5M-Launcher.exe"
+            $dlArgs = @('--download-url', $dlUrl)
+          }
+          $blobUrl = "${{ inputs.blob_base_url }}"
+          if ([string]::IsNullOrWhiteSpace($blobUrl)) { $blobUrl = "${{ inputs.channel_base_url }}" }
+          python tools/publish_launcher_hotupdate.py `
+            --exe $exe `
+            --version "${{ inputs.version }}" `
+            --notes "${{ inputs.notes }}" `
+            --channel "${{ inputs.channel }}" `
+            --channel-base-url "${{ inputs.channel_base_url }}" `
+            --blob-base-url $blobUrl `
+            --local-output $site `
+            @pubArg @dlArgs
+          $vfyKey = if ($pubArg.Count -gt 0) { $pubArg[1] } else { Join-Path $PWD 'dev-public-key.xml' }
+          python tools/verify_channel_signature.py --payload (Join-Path $site "channel\${{ inputs.channel }}\launcher.json") --public-key $vfyKey
+
+      - name: Upload static bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: launcher-update-v${{ inputs.version }}
+          path: ${{ runner.temp }}\launcher-site
+
+      - name: Create GitHub Release
+        if: inputs.publish_target == 'github-release'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $site = Join-Path $env:RUNNER_TEMP 'launcher-site'
+          $tag = "launcher-v${{ inputs.version }}"
+          gh release create $tag `
+            (Join-Path $site 'downloads\R5M-Launcher.exe') `
+            (Join-Path $site 'downloads\R5M-Launcher.exe.sha256') `
+            (Join-Path $site "channel\${{ inputs.channel }}\launcher.json") `
+            (Join-Path $site "channel\${{ inputs.channel }}\launcher.json.sig") `
+            --title "R5M Launcher v${{ inputs.version }}" `
+            --notes "${{ inputs.notes }}"
+
+      - name: Push to custom SSH origin
+        if: inputs.publish_target == 'custom-origin'
+        shell: pwsh
+        env:
+          R5M_SIGNING_PRIVATE_KEY_PEM: ${{ secrets.R5M_SIGNING_PRIVATE_KEY_PEM }}
+          R5M_PUBLISH_SSH_HOST: ${{ secrets.R5M_PUBLISH_SSH_HOST }}
+          R5M_PUBLISH_SSH_USER: ${{ secrets.R5M_PUBLISH_SSH_USER }}
+          R5M_SSH_PRIVATE_KEY: ${{ secrets.R5M_PUBLISH_SSH_KEY }}
+          R5M_REMOTE_WEB_ROOT: ${{ secrets.R5M_REMOTE_WEB_ROOT }}
+          R5M_REMOTE_DB_PATH: ${{ secrets.R5M_REMOTE_DB_PATH }}
+          R5M_RCLONE_REMOTE: ${{ secrets.R5M_RCLONE_REMOTE }}
+          R5M_RCLONE_CONFIG: ${{ secrets.R5M_RCLONE_CONFIG }}
+        run: |
+          $keyTmp = Join-Path $env:RUNNER_TEMP 'deploy_id_key'
+          try {
+            if ([string]::IsNullOrWhiteSpace($env:R5M_SSH_PRIVATE_KEY) -or [string]::IsNullOrWhiteSpace($env:R5M_PUBLISH_SSH_HOST)) {
+              throw "Missing R5M_PUBLISH_SSH_HOST or R5M_PUBLISH_SSH_KEY secret for custom-origin delivery."
+            }
+            [IO.File]::WriteAllText($keyTmp, $env:R5M_SSH_PRIVATE_KEY, (New-Object System.Text.UTF8Encoding($false)))
+            $blobUrl = "${{ inputs.blob_base_url }}"
+            if ([string]::IsNullOrWhiteSpace($blobUrl)) { $blobUrl = "${{ inputs.channel_base_url }}" }
+            python tools/publish_launcher_hotupdate.py `
+              --exe (Join-Path $env:RUNNER_TEMP 'launcher-dist\R5M Launcher.exe') `
+              --version "${{ inputs.version }}" `
+              --notes "${{ inputs.notes }}" `
+              --channel "${{ inputs.channel }}" `
+              --channel-base-url "${{ inputs.channel_base_url }}" `
+              --blob-base-url $blobUrl `
+              --ssh-key $keyTmp `
+              --publish-ssh
+          } finally {
+            if (Test-Path $keyTmp) { Remove-Item -LiteralPath $keyTmp -Force }
+          }
